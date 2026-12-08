@@ -61,36 +61,82 @@ const img = document.getElementById('patrik');
 const word = document.getElementById('word');
 const hint = document.getElementById('hint');
 
-const AC = window.AudioContext || window.webkitAudioContext;
-const ctx = new AC();
-const buffers = {};
-let current = null;
+// iOS 17+: treat this page's sound as media playback, so the silent switch doesn't mute it.
+try { if (navigator.audioSession) navigator.audioSession.type = 'playback'; } catch (e) {}
 
-// Decode both clips up front so playback is instant.
+// Main player: plain <audio> elements. On iPhone they play even in silent mode,
+// unlike Web Audio, which iOS mutes when the ring/silent switch is off.
+const els = {};
 for (const [name, uri] of Object.entries(SOUNDS)) {
-  const bin = atob(uri.split(',')[1]);
-  const bytes = new Uint8Array(bin.length);
-  for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
-  new Promise((ok, fail) => ctx.decodeAudioData(bytes.buffer, ok, fail))
-    .then(b => { buffers[name] = b; });
+  const a = new Audio();
+  a.preload = 'auto';
+  a.setAttribute('playsinline', '');
+  a.src = uri;
+  els[name] = a;
+}
+const DURATION = { patrik: 1.55, kapustochka: 1.48 };
+
+// Backup player: Web Audio, created on the first tap (iOS wants that).
+let ctx = null;
+const buffers = {};
+function initWebAudio() {
+  if (ctx) { if (ctx.state !== 'running') ctx.resume().catch(() => {}); return; }
+  const AC = window.AudioContext || window.webkitAudioContext;
+  if (!AC) return;
+  ctx = new AC();
+  // Play one silent sample inside the tap: unlocks the context on old iOS.
+  const s = ctx.createBufferSource();
+  s.buffer = ctx.createBuffer(1, 1, 22050);
+  s.connect(ctx.destination);
+  s.start(0);
+  for (const [name, uri] of Object.entries(SOUNDS)) {
+    const bin = atob(uri.split(',')[1]);
+    const bytes = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+    ctx.decodeAudioData(bytes.buffer, b => { buffers[name] = b; }, () => {});
+  }
+}
+let webSrc = null;
+function playWebAudio(name) {
+  if (!ctx || !buffers[name]) return false;
+  if (ctx.state !== 'running') ctx.resume().catch(() => {});
+  if (webSrc) { try { webSrc.stop(); } catch (e) {} }
+  webSrc = ctx.createBufferSource();
+  webSrc.buffer = buffers[name];
+  webSrc.connect(ctx.destination);
+  webSrc.start(0);
+  return true;
+}
+
+// Inside the first tap, start and immediately stop the muted "kapustochka" clip.
+// After that iOS lets the page play it later from a shake, without a tap.
+let unlocked = false;
+function unlockAudio() {
+  initWebAudio();
+  if (unlocked) return;
+  unlocked = true;
+  const k = els.kapustochka;
+  k.muted = true;
+  const p = k.play();
+  const reset = () => { k.pause(); k.currentTime = 0; k.muted = false; };
+  if (p && p.then) p.then(reset, reset); else reset();
 }
 
 let wordTimer;
 function play(name) {
-  if (ctx.state !== 'running') ctx.resume();
-  const buf = buffers[name];
-  if (!buf) return;
-  if (current) { try { current.stop(); } catch (e) {} }
-  const src = ctx.createBufferSource();
-  src.buffer = buf;
-  src.connect(ctx.destination);
-  src.start();
-  current = src;
+  for (const [n, a] of Object.entries(els)) if (n !== name) { a.pause(); a.currentTime = 0; }
+  if (webSrc) { try { webSrc.stop(); } catch (e) {} webSrc = null; }
+  const a = els[name];
+  a.muted = false;
+  try { a.currentTime = 0; } catch (e) {}
+  const p = a.play();
+  // If the browser refuses <audio>, fall back to Web Audio.
+  if (p && p.catch) p.catch(() => playWebAudio(name));
 
   word.textContent = WORDS[name];
   word.classList.add('on');
   clearTimeout(wordTimer);
-  wordTimer = setTimeout(() => word.classList.remove('on'), buf.duration * 1000 + 300);
+  wordTimer = setTimeout(() => word.classList.remove('on'), DURATION[name] * 1000 + 300);
 
   const cls = name === 'patrik' ? 'tap' : 'shake';
   img.classList.remove('tap', 'shake');
@@ -113,7 +159,7 @@ function onMotion(e) {
   }
   if (force > 15 && now - lastShake > 1500) {
     lastShake = now;
-    if (ctx.state === 'running') play('kapustochka');
+    if (unlocked) play('kapustochka');
     else hint.textContent = 'Сначала нажми на Патрика, потом тряси';
   }
 }
@@ -134,6 +180,7 @@ if ('DeviceMotionEvent' in window && typeof DeviceMotionEvent.requestPermission 
 
 let tapped = false;
 img.addEventListener('click', () => {
+  unlockAudio();
   play('patrik');
   enableMotion();
   if (!tapped) {
