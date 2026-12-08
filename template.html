@@ -1,0 +1,147 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no">
+<meta name="theme-color" content="#cfe9b4">
+<title>Патрик</title>
+<style>
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+  html, body { margin: 0; height: 100%; }
+  body {
+    min-height: 100dvh;
+    display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 4vh;
+    background: radial-gradient(circle at 50% 40%, #f3fbe8 0%, #cfe9b4 70%, #b5db93 100%);
+    font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+    color: #2f4a1f;
+    overflow: hidden;
+    user-select: none; -webkit-user-select: none; -webkit-touch-callout: none;
+    touch-action: manipulation;
+  }
+  #patrik {
+    width: min(86vw, 62vh, 520px);
+    cursor: pointer;
+    filter: drop-shadow(0 14px 18px rgba(40, 70, 20, .28));
+    transform-origin: 50% 85%;
+    -webkit-user-drag: none;
+  }
+  #patrik.tap   { animation: tap .45s cubic-bezier(.3, 1.6, .5, 1); }
+  #patrik.shake { animation: shake .7s ease-in-out; }
+  @keyframes tap {
+    0% { transform: scale(1); } 30% { transform: scale(.9, .86); }
+    65% { transform: scale(1.06, 1.08); } 100% { transform: scale(1); }
+  }
+  @keyframes shake {
+    0%, 100% { transform: rotate(0); }
+    15% { transform: rotate(-9deg) translateX(-10px); } 30% { transform: rotate(8deg) translateX(10px); }
+    45% { transform: rotate(-6deg) translateX(-6px); }  60% { transform: rotate(5deg) translateX(6px); }
+    80% { transform: rotate(-2deg); }
+  }
+  #word {
+    min-height: 1.3em; margin: 0;
+    font-size: clamp(30px, 9vw, 56px); font-weight: 900; letter-spacing: .02em;
+    text-shadow: 0 3px 0 #fff;
+    opacity: 0; transform: translateY(8px); transition: opacity .2s, transform .2s;
+  }
+  #word.on { opacity: 1; transform: none; }
+  #hint { margin: 0; font-size: 15px; opacity: .7; text-align: center; padding: 0 20px; }
+  @media (prefers-reduced-motion: reduce) { #patrik.tap, #patrik.shake { animation: none; } }
+</style>
+</head>
+<body>
+  <p id="word" aria-live="polite"></p>
+  <img id="patrik" src="__IMG__" alt="Патрик с капусткой" draggable="false">
+  <p id="hint">Нажми на Патрика</p>
+
+<script>
+const SOUNDS = { patrik: "__PATRIK__", kapustochka: "__KAPUSTOCHKA__" };
+const WORDS  = { patrik: "Пааатрик!", kapustochka: "Капустооочка!" };
+
+const img = document.getElementById('patrik');
+const word = document.getElementById('word');
+const hint = document.getElementById('hint');
+
+const AC = window.AudioContext || window.webkitAudioContext;
+const ctx = new AC();
+const buffers = {};
+let current = null;
+
+// Decode both clips up front so playback is instant.
+for (const [name, uri] of Object.entries(SOUNDS)) {
+  const bin = atob(uri.split(',')[1]);
+  const bytes = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+  new Promise((ok, fail) => ctx.decodeAudioData(bytes.buffer, ok, fail))
+    .then(b => { buffers[name] = b; });
+}
+
+let wordTimer;
+function play(name) {
+  if (ctx.state !== 'running') ctx.resume();
+  const buf = buffers[name];
+  if (!buf) return;
+  if (current) { try { current.stop(); } catch (e) {} }
+  const src = ctx.createBufferSource();
+  src.buffer = buf;
+  src.connect(ctx.destination);
+  src.start();
+  current = src;
+
+  word.textContent = WORDS[name];
+  word.classList.add('on');
+  clearTimeout(wordTimer);
+  wordTimer = setTimeout(() => word.classList.remove('on'), buf.duration * 1000 + 300);
+
+  const cls = name === 'patrik' ? 'tap' : 'shake';
+  img.classList.remove('tap', 'shake');
+  void img.offsetWidth;  // restart the animation
+  img.classList.add(cls);
+}
+
+// ---- Shake detection ----
+let motionOn = false, lastShake = 0, prev = null;
+function onMotion(e) {
+  const now = Date.now();
+  let force = 0;
+  const a = e.acceleration;
+  if (a && a.x != null) {
+    force = Math.hypot(a.x, a.y, a.z);
+  } else if (e.accelerationIncludingGravity) {
+    const g = e.accelerationIncludingGravity;
+    if (prev) force = Math.abs(g.x - prev.x) + Math.abs(g.y - prev.y) + Math.abs(g.z - prev.z);
+    prev = { x: g.x, y: g.y, z: g.z };
+  }
+  if (force > 15 && now - lastShake > 1500) {
+    lastShake = now;
+    if (ctx.state === 'running') play('kapustochka');
+    else hint.textContent = 'Сначала нажми на Патрика, потом тряси';
+  }
+}
+function enableMotion() {
+  if (motionOn || !('DeviceMotionEvent' in window)) return;
+  const start = () => { window.addEventListener('devicemotion', onMotion); motionOn = true; };
+  if (typeof DeviceMotionEvent.requestPermission === 'function') {
+    // iOS: permission can only be requested from a tap
+    DeviceMotionEvent.requestPermission()
+      .then(s => { if (s === 'granted') start(); else hint.textContent = 'Без доступа к датчику движения тряска не сработает'; })
+      .catch(() => {});
+  } else {
+    start();
+  }
+}
+// Android needs no permission: listen from the start.
+if ('DeviceMotionEvent' in window && typeof DeviceMotionEvent.requestPermission !== 'function') enableMotion();
+
+let tapped = false;
+img.addEventListener('click', () => {
+  play('patrik');
+  enableMotion();
+  if (!tapped) {
+    tapped = true;
+    hint.textContent = ('ontouchstart' in window) ? 'А теперь потряси телефон' : 'Потрясти можно на телефоне';
+  }
+});
+img.addEventListener('contextmenu', e => e.preventDefault());
+</script>
+</body>
+</html>
